@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "KARDEX Autofill",
+  "version": "3.3",
+  "description": "Transcribe Coral questionnaires into MYLE KARDEX automatically",
+  "permissions": ["activeTab", "scripting", "storage", "sidePanel", "tabs"],
+  "host_permissions": [
+    "https://api.anthropic.com/*",
+    "https://coralhealth.medfarsolutions.com/*",
+    "https://*.medfarsolutions.com/*"
+  ],
+  "action": {
+    "default_title": "Open KARDEX Autofill"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

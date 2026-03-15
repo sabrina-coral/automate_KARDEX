@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>KARDEX Autofill</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  width: 100%; height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 13px; color: #1a1a1a; background: #fff;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.header {
+  padding: 11px 14px; border-bottom: 1px solid #e8e8e8;
+  display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+}
+.header-title { font-size: 13px; font-weight: 600; }
+.header-sub { font-size: 11px; color: #888; }
+.badge { font-size: 10px; padding: 2px 7px; border-radius: 10px; font-weight: 500; }
+.badge-blue { background: #e8f0fb; color: #1a6fc4; }
+
+.tabs { display: flex; border-bottom: 1px solid #e8e8e8; background: #f7f7f7; flex-shrink: 0; }
+.tab { flex: 1; padding: 7px 4px; text-align: center; font-size: 11px; color: #999; border-bottom: 2px solid transparent; cursor: default; user-select: none; }
+.tab.active { color: #1a6fc4; border-bottom-color: #1a6fc4; background: #fff; font-weight: 500; }
+.tab.done { color: #2e9e6b; }
+
+.panes { flex: 1; overflow: hidden; position: relative; }
+.pane { display: none; position: absolute; inset: 0; overflow-y: auto; padding: 13px 14px; }
+.pane.active { display: block; }
+
+.field-label { display: block; font-size: 10px; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+input.text-input { width: 100%; padding: 7px 9px; font-size: 12px; border: 1px solid #ddd; border-radius: 5px; color: #1a1a1a; background: #fafafa; }
+input.text-input:focus { outline: none; border-color: #1a6fc4; background: #fff; }
+
+.hint { font-size: 11px; color: #888; margin-top: 5px; line-height: 1.5; }
+.field-gap { margin-bottom: 11px; }
+
+.btn { display: block; width: 100%; padding: 8px; margin-top: 9px; font-size: 12px; font-weight: 500; border: none; border-radius: 6px; cursor: pointer; transition: opacity 0.15s; }
+.btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.btn-primary { background: #1a6fc4; color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #155fa8; }
+.btn-green { background: #2e9e6b; color: #fff; }
+.btn-green:hover:not(:disabled) { background: #27845b; }
+.btn-outline { background: #fff; color: #444; border: 1px solid #ddd; }
+.btn-outline:hover:not(:disabled) { background: #f5f5f5; }
+.btn-row { display: flex; gap: 7px; margin-top: 9px; }
+.btn-row .btn { margin-top: 0; }
+
+.status-row { display: flex; align-items: center; gap: 7px; margin-top: 7px; min-height: 20px; }
+.spinner { width: 12px; height: 12px; border: 2px solid #ddd; border-top-color: #1a6fc4; border-radius: 50%; animation: spin 0.6s linear infinite; flex-shrink: 0; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.status-text { font-size: 11px; color: #555; }
+.status-text.error { color: #c0392b; font-weight: 500; }
+.status-text.success { color: #2e9e6b; }
+
+.checklist { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.check-item { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 9px; border-radius: 5px; border: 1px solid #e8e8e8; }
+.check-item.present { background: #e4f5ec; border-color: #a8dfc4; color: #1e7a4e; }
+.check-item.missing { background: #fff5f5; border-color: #fcc; color: #c0392b; }
+
+.preview-box { background: #f7f9fc; border: 1px solid #dde4ee; border-radius: 6px; padding: 10px; font-size: 11px; line-height: 1.7; white-space: pre-wrap; max-height: 360px; overflow-y: auto; font-family: 'Menlo', monospace; color: #1a1a1a; }
+
+.progress-wrap { height: 4px; background: #eee; border-radius: 2px; margin: 8px 0; }
+.progress-bar { height: 4px; background: #1a6fc4; border-radius: 2px; transition: width 0.3s; }
+.section-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; border: 1px solid #e8e8e8; border-radius: 5px; margin-bottom: 4px; background: #fafafa; }
+.sec-name { font-size: 11px; font-weight: 500; }
+.sec-count { font-size: 10px; color: #888; }
+.sec-status { font-size: 10px; }
+.sec-status.pending { color: #bbb; }
+.sec-status.running { color: #1a6fc4; font-weight: 500; }
+.sec-status.done { color: #2e9e6b; font-weight: 500; }
+.sec-status.skipped { color: #ccc; }
+.sec-status.error { color: #c0392b; }
+.section-toggle {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: 5px; background: #f7f7f7;
+  border: 1px solid #e8e8e8; cursor: pointer; user-select: none;
+}
+.section-toggle:hover { background: #f0f0f0; }
+.section-toggle input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; accent-color: #1a6fc4; }
+.section-toggle label { font-size: 11px; font-weight: 500; color: #333; cursor: pointer; flex: 1; }
+.section-toggle .toggle-count { font-size: 10px; color: #888; }
+.toggle-all-row { display: flex; gap: 6px; margin-bottom: 6px; }
+.toggle-all-row button { font-size: 10px; padding: 2px 8px; border: 1px solid #ddd; border-radius: 4px; background: #fff; cursor: pointer; color: #555; }
+.toggle-all-row button:hover { background: #f0f0f0; }
+.log-box { margin-top: 7px; background: #f7f7f7; border: 1px solid #e8e8e8; border-radius: 5px; padding: 7px 9px; font-size: 10px; font-family: monospace; color: #555; max-height: 90px; overflow-y: auto; line-height: 1.6; }
+
+hr.divider { border: none; border-top: 1px solid #eee; margin: 10px 0; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <div class="header-title">KARDEX Autofill</div>
+    <div class="header-sub">Coral → MYLE</div>
+  </div>
+  <span class="badge badge-blue" id="headerBadge">Step 1 of 3</span>
+</div>
+
+<div class="tabs">
+  <div class="tab active" id="tab0">1 · Paste</div>
+  <div class="tab" id="tab1">2 · Review</div>
+  <div class="tab" id="tab2">3 · Fill MYLE</div>
+</div>
+
+<div class="panes">
+
+  <div class="pane active" id="pane0">
+    <div class="field-gap">
+      <label class="field-label" for="apiKey">Anthropic API Key</label>
+      <input type="password" id="apiKey" class="text-input" placeholder="sk-ant-..." autocomplete="off">
+      <div class="hint">Saved locally. Only sent to api.anthropic.com.</div>
+    </div>
+    <hr class="divider">
+    <div class="field-gap">
+      <label class="field-label">Questionnaires — click each to expand &amp; paste</label>
+      <div id="pasteSlots"></div>
+      <div class="hint" style="margin-top:7px;">Paste each form one at a time. Your text is saved automatically — navigate freely between Coral pages.</div>
+    </div>
+    <div class="status-row" id="processStatus"></div>
+    <button class="btn btn-primary" id="processBtn">Process with AI →</button>
+    <button class="btn btn-outline" id="testModeBtn" style="margin-top:6px;font-size:11px;color:#888;">🧪 Test mode (skip AI)</button>
+  </div>
+
+  <div class="pane" id="pane1">
+    <div class="checklist" id="checklist"></div>
+    <div class="preview-box" id="previewBox"></div>
+    <div class="field-gap" style="margin-top:10px;">
+      <label class="field-label">Sections to fill</label>
+      <div id="sectionToggles" style="display:flex;flex-direction:column;gap:4px;"></div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-outline" id="btnRepaste" style="flex:1">← Re-paste</button>
+      <button class="btn btn-green" id="btnFill" style="flex:2">Fill MYLE now →</button>
+    </div>
+    <div class="hint" style="margin-top:7px;">Switch to the MYLE tab with the patient KARDEX open, then click Fill MYLE.</div>
+  </div>
+
+  <div class="pane" id="pane2">
+    <div style="font-size:11px;color:#555;margin-bottom:6px;">Filling MYLE — do not click or switch tabs.</div>
+    <div class="progress-wrap"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>
+    <div id="progressList"></div>
+    <div class="log-box" id="logBox"></div>
+    <button class="btn btn-outline" id="doneBtn" style="margin-top:9px;display:none;">✓ Start new patient</button>
+  </div>
+
+</div>
+
+<script src="sidepanel.js"></script>
+</body>
+</html>
