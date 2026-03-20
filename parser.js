@@ -7,11 +7,32 @@
 // ── HELPERS ────────────────────────────────────────────────────────────────
 
 function detectLanguage(text) {
-  return /péri-ménopause|antécédents|gynécologique|santé|habitudes|médicaments/i.test(text) ? 'fr' : 'en';
+  // Count French vs English keywords to determine language
+  const frMatches = (text.match(/péri-ménopause|antécédents|gynécologique|habitudes|médicaments|veuillez|questionnaire sur|ménopause|douleur/gi) || []).length;
+  const enMatches = (text.match(/menopause|questionnaire on|symptoms|lifestyle|medications|please|history|health/gi) || []).length;
+  return frMatches > enMatches ? 'fr' : 'en';
 }
 
 function parseLines(text) {
-  return text.split('\n').map(l => l.trim());
+  const raw = text.split('\n').map(l => l.trim());
+  // Join Q: lines that continue on the next line (next line doesn't start with A:, Q:, or is ALL-CAPS)
+  const result = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i].startsWith('Q:')) {
+      let q = raw[i];
+      while (i + 1 < raw.length) {
+        const next = raw[i + 1];
+        if (next.startsWith('A:') || next.startsWith('Q:') || next === '') break;
+        if (next === next.toUpperCase() && next.length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(next)) break;
+        q += ' ' + next;
+        i++;
+      }
+      result.push(q);
+    } else {
+      result.push(raw[i]);
+    }
+  }
+  return result;
 }
 
 function getAnswer(lines, questionFragment) {
@@ -61,22 +82,37 @@ function getLinesUntilNextSection(lines, startIdx) {
   return result;
 }
 
+function cleanAnswer(text) {
+  // Strip markdown bold/italic markers that patients sometimes use
+  return text.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+}
+
 function getMultilineAnswer(lines, startIdx) {
   // Collects A: line and continuation lines until next Q: or section header
-  // Preserves newlines so multi-line answers can be split by line later
+  // Preserves newlines. Allows blank lines within answers (stops on next Q: or ALL-CAPS header)
   const result = [];
   let i = startIdx;
   if (i >= lines.length) return '';
   const firstLine = lines[i];
   if (firstLine.startsWith('A:')) {
-    const v = firstLine.slice(2).trim();
+    const v = cleanAnswer(firstLine.slice(2).trim());
     if (v) result.push(v);
     i++;
   }
+  let consecutiveBlanks = 0;
   while (i < lines.length) {
     const l = lines[i];
-    if (l.startsWith('Q:') || l.startsWith('A:') || (l === l.toUpperCase() && l.length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(l))) break;
-    if (l.trim()) result.push(l.trim());
+    if (l.startsWith('Q:') || l.startsWith('A:')) break;
+    // Stop at ALL-CAPS section header (not a continuation line)
+    if (l.trim() && l.trim() === l.trim().toUpperCase() && l.trim().length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(l)) break;
+    if (l.trim()) {
+      result.push(cleanAnswer(l.trim()));
+      consecutiveBlanks = 0;
+    } else {
+      // Allow up to 2 consecutive blank lines inside an answer
+      consecutiveBlanks++;
+      if (consecutiveBlanks <= 2 && result.length > 0) result.push('');
+    }
     i++;
   }
   return result.join('\n').trim();
@@ -221,20 +257,22 @@ function parseMedicalHistory(text, lang) {
         }
       }
 
-      // Free-text "other conditions" — add as description to last True condition
+      // Free-text "other conditions"
       const ql = l.toLowerCase();
+      const isOtherDiagQ = ql.includes('veuillez indiquer si vous') || ql.includes('please indicate if you') || ql.includes('autres problèmes');
       const isFreeTextQ = ql.includes('veuillez') || ql.includes('please list') || ql.includes('please indicate');
-      if (isFreeTextQ && ans && !isNoAnswer(ans, lang) && ansLow !== 'true' && ansLow !== 'false' && ansLow !== 'vrai' && ansLow !== 'faux') {
-        const targetList = inPsych ? psychiatric : medical;
-        if (targetList.length > 0) {
-          // Add as description to the last entry in the list
-          const last = targetList[targetList.length - 1];
-          last.description = (last.description ? last.description + ' | ' : '') + ans;
+      
+      if (isOtherDiagQ && ans && !isNoAnswer(ans, lang) && ansLow !== 'true' && ansLow !== 'false') {
+        // "Autres diagnostics" — keep as single block entry (don't split)
+        const cleanAns = ans.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+        medical.push({ diagnosis: cleanAns.split('\n')[0].replace(/^[-:]\s*/, '').slice(0, 80), description: cleanAns });
+      } else if (isFreeTextQ && ans && !isNoAnswer(ans, lang) && ansLow !== 'true' && ansLow !== 'false' && ansLow !== 'vrai' && ansLow !== 'faux') {
+        const cleanAns = ans.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+        // Add as description to last condition, or standalone if already has description
+        if (medical.length > 0 && !medical[medical.length - 1].description) {
+          medical[medical.length - 1].description = cleanAns;
         } else {
-          // No prior condition — add as standalone entry
-          const entry = { diagnosis: ans, description: '' };
-          if (inPsych) medical.push(entry);
-          else medical.push(entry);
+          medical.push({ diagnosis: cleanAns, description: '' });
         }
       }
     }
@@ -247,9 +285,32 @@ function parseMedicalHistory(text, lang) {
     if (lines[i].startsWith('Q:') && (lines[i].includes(surgQ_en.slice(0, 20)) || lines[i].includes(surgQ_fr.slice(0, 20)))) {
       const ans = getMultilineAnswer(lines, i + 1);
       if (ans && !isNoAnswer(ans, lang)) {
-        // Split multiple surgeries by comma or semicolon
-        const surgeries = ans.split(/[;,\n]/).map(s => s.trim()).filter(s => s.length > 2);
-        surgeries.forEach(s => surgical.push({ diagnosis: s, description: '' }));
+        let surgeries = [];
+        const trimmed = ans.trim();
+        // Strategy 1: numbered list items (1- / 1. / 1) at start of lines)
+        if (/^\d+[-\.\)]/m.test(trimmed)) {
+          surgeries = trimmed.split(/\n(?=\d+[-\.\)])/).map(s => s.replace(/^\d+[-\.\)]\s*/, '').trim());
+        }
+        // Strategy 2: year-prefixed entries separated by semicolons
+        else if (/\d{4}\s*:/.test(trimmed) && trimmed.includes(';')) {
+          surgeries = trimmed.split(/;(?=\s*\d{4})/).map(s => s.trim());
+        }
+        // Strategy 3: multiple newlines
+        else if (trimmed.split('\n').filter(l => l.trim().length > 5).length > 1) {
+          surgeries = trimmed.split('\n').map(s => s.replace(/^[-*•]\s*/, '').trim());
+        }
+        // Strategy 4: semicolons only (no years, no newlines)
+        else if (trimmed.includes(';') && trimmed.split(';').filter(s => s.trim().length > 5).length > 1) {
+          surgeries = trimmed.split(';').map(s => s.trim());
+        }
+        // Strategy 5: prose — single entry
+        else {
+          surgeries = [trimmed];
+        }
+        surgeries
+          .map(s => s.replace(/^[-*•]\s*/, '').trim())
+          .filter(s => s.length > 3)
+          .forEach(s => surgical.push({ diagnosis: s, description: '' }));
       }
     }
   }
@@ -263,50 +324,97 @@ function parseMedicalHistory(text, lang) {
     }
   }
 
-  // Mother menopause
+  // Mother menopause — capture both the main answer AND the follow-up detail
+  const menopauseParts = [];
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith('Q:') && lines[i].toLowerCase().includes("mother's experience with menopause")) {
+    if (!lines[i].startsWith('Q:')) continue;
+    const ql = lines[i].toLowerCase();
+    const isMenopauseQ = ql.includes("mother's experience with menopause") ||
+                         (ql.includes('mère') && ql.includes('ménopause')) ||
+                         ql.includes("how would you describe your mother");
+    const isFollowupQ = ql.includes('severe symptoms') || ql.includes('symptômes sévères') ||
+                        ql.includes('please provide more details') || ql.includes('veuillez fournir plus de détails') ||
+                        ql.includes('intervention médicale') || ql.includes('medical intervention');
+    if (isMenopauseQ || isFollowupQ) {
       const ans = getMultilineAnswer(lines, i + 1);
-      if (ans && !isNoAnswer(ans, lang)) family_raw.mother_menopause = ans;
-    }
-    if (lines[i].startsWith('Q:') && lines[i].toLowerCase().includes('mère') && lines[i].toLowerCase().includes('ménopause')) {
-      const ans = getMultilineAnswer(lines, i + 1);
-      if (ans && !isNoAnswer(ans, lang)) family_raw.mother_menopause = ans;
+      if (ans && !isNoAnswer(ans, lang) &&
+          !ans.toLowerCase().includes('not sure') &&
+          !ans.toLowerCase().includes('pas certaine') &&
+          !ans.toLowerCase().includes('je ne sais pas')) {
+        menopauseParts.push(ans);
+      }
     }
   }
+  if (menopauseParts.length > 0) {
+    family_raw.mother_menopause = menopauseParts.join(' | ');
+  }
 
-  // Reproductive history → obstetrical
-  let repIdx = lines.findIndex(l => l.toUpperCase().includes('REPRODUCTIVE HISTORY') || l.toUpperCase().includes('HISTORIQUE DE SANTÉ REPRODUCTIVE'));
+  // Reproductive history → obstetrical — use keyword matching, not positional
+  const repIdx = lines.findIndex(l => l.toUpperCase().includes('REPRODUCTIVE HISTORY') || l.toUpperCase().includes('HISTORIQUE DE SANTÉ REPRODUCTIVE'));
   if (repIdx !== -1) {
-    let i = repIdx + 1;
-    // Total pregnancies
-    while (i < lines.length && !lines[i].startsWith('Q:')) i++;
-    if (i < lines.length) {
-      const numPreg = getMultilineAnswer(lines, i + 1);
-      if (numPreg && !isNoAnswer(numPreg, lang)) {
-        const n = parseInt(numPreg);
-        if (!isNaN(n)) gtpals.G = n;
+    for (let i = repIdx; i < lines.length; i++) {
+      if (!lines[i].startsWith('Q:')) continue;
+      const ql = lines[i].toLowerCase();
+      const ans = getMultilineAnswer(lines, i + 1);
+      if (!ans || isNoAnswer(ans, lang)) continue;
+
+      // Total pregnancies (G) — smart extraction
+      if (ql.includes('how many pregnancies') || ql.includes('nombre total de grossesses') || ql.includes('indiquez le nombre')) {
+        // Look for "X grossesses au total" or "X total"
+        const totalMatch = ans.match(/(\d+)\s*(?:grossesses?\s*au\s*total|au\s*total|pregnancies?\s*total)/i);
+        if (totalMatch) {
+          gtpals.G = parseInt(totalMatch[1]);
+        } else {
+          // Count numbered list items (1-, 2-, 3- etc.) — most reliable for long answers
+          const listItems = ans.match(/^\d+[-\.\)]/gm);
+          if (listItems && listItems.length > 1) {
+            gtpals.G = listItems.length;
+          } else {
+            // Simple answer: just take the first 1-2 digit number
+            const firstNum = ans.trim().match(/^(\d{1,2})(?:[^\d]|$)/);
+            if (firstNum) gtpals.G = parseInt(firstNum[1]);
+          }
+        }
+        // Extract IVG/miscarriage count for A field
+        const ivgMatch = ans.match(/(\d+)\s*(IVG|IVP|avortement|interruption|fausse couche|miscarriage|abortion)/i);
+        if (ivgMatch) gtpals.A = parseInt(ivgMatch[1]);
+        // Capture full pregnancy history as obstetrical note
+        const ivgNote = ans.trim();
+        if (ivgNote && ivgNote.length > 3 && isNaN(parseInt(ivgNote))) {
+          obstetrical.push({ diagnosis: lang === 'fr' ? 'Historique reproductif' : 'Reproductive history', description: ivgNote });
+        }
       }
-    }
-    // Children
-    i++;
-    while (i < lines.length && !lines[i].startsWith('Q:')) i++;
-    i++;
-    while (i < lines.length && !lines[i].startsWith('Q:')) i++;
-    if (i < lines.length) {
-      const numChildren = getMultilineAnswer(lines, i + 1);
-      if (numChildren && !isNoAnswer(numChildren, lang)) {
-        const n = parseInt(numChildren);
+      // Number of children (L = living, T = term as proxy)
+      else if ((ql.includes('how many children') || ql.includes("combien d'enfants")) && ans !== 'true' && ans !== 'vrai') {
+        const n = parseInt(ans);
         if (!isNaN(n)) { gtpals.T = n; gtpals.L = n; }
       }
-    }
-    // Delivery type
-    i++;
-    while (i < lines.length && !lines[i].startsWith('Q:')) i++;
-    if (i < lines.length) {
-      const delivery = getMultilineAnswer(lines, i + 1);
-      if (delivery && !isNoAnswer(delivery, lang)) {
-        obstetrical.push({ diagnosis: delivery, description: '' });
+      // Delivery type → obstetrical entry
+      else if (ql.includes('experiences with childbirth') || ql.includes("expériences avec l'accouchement") || ql.includes('quelles ont été vos expériences')) {
+        obstetrical.push({ diagnosis: ans, description: '' });
+      }
+      // Delivery complications → add as description to last delivery entry
+      else if (ql.includes('complications during childbirth') || ql.includes("complications pendant l'accouchement") || ql.includes('fournir plus de détails') || ql.includes('provide more details')) {
+        if (obstetrical.length > 0) {
+          const lastObs = obstetrical[obstetrical.length - 1];
+          lastObs.description = (lastObs.description ? lastObs.description + ' | ' : '') + ans;
+        }
+      }
+      // Delivery complications → add as description to last obstetrical entry
+      else if (ql.includes('complications') && (ql.includes('childbirth') || ql.includes('accouchement') || ql.includes('détails'))) {
+        if (obstetrical.length > 0) {
+          const last = obstetrical[obstetrical.length - 1];
+          if (!last.description) last.description = ans;
+          else last.description += ' | ' + ans;
+        }
+      }
+      // Childbirth complications follow-up → add as description to delivery entry
+      else if (ql.includes('complications') && (ql.includes('childbirth') || ql.includes('accouchement') || ql.includes('provide more details') || ql.includes('fournir plus de détails'))) {
+        if (obstetrical.length > 0) {
+          const lastObs = obstetrical[obstetrical.length - 1];
+          if (!lastObs.description) lastObs.description = ans;
+          else lastObs.description += ' | ' + ans;
+        }
       }
     }
   }
@@ -552,30 +660,59 @@ Text: ${combined}`;
     }
   }
 
-  // Alternative treatments → social habits
+  // Alternative treatments → social habits (labelled key-value pairs)
   const altIdx = lines.findIndex(l => l.toUpperCase().includes('ALTERNATIVE TREATMENTS') || l.toUpperCase().includes('TRAITEMENTS ALTERNATIFS'));
   if (altIdx !== -1) {
-    const altDetails = [];
-    for (let i = altIdx; i < Math.min(altIdx + 20, lines.length); i++) {
-      if (lines[i].startsWith('Q:') && i + 1 < lines.length) {
-        const a = getMultilineAnswer(lines, i + 1);
-        if (a && !isNoAnswer(a, lang)) altDetails.push(a);
+    const altParts = [];
+    for (let i = altIdx; i < lines.length; i++) {
+      const l = lines[i];
+      // Stop at next ALL-CAPS section
+      if (i > altIdx && !l.startsWith('Q:') && !l.startsWith('A:') && l === l.toUpperCase() && l.trim().length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(l)) break;
+      if (!l.startsWith('Q:')) continue;
+      const q = l.slice(2).trim().toLowerCase();
+      const a = getMultilineAnswer(lines, i + 1);
+      if (!a || isNoAnswer(a, lang)) continue;
+      // Skip yes/no non-informative answers
+      if (['yes','oui','no','non'].includes(a.trim().toLowerCase())) continue;
+      // Label each answer based on question content
+      if (q.includes('rate') || q.includes('évaluer') || q.includes('évaluation')) {
+        altParts.push((lang === 'fr' ? 'Évaluation' : 'Rating') + ': ' + a);
+      } else if (q.includes('effective') || q.includes('efficaces') || q.includes('found')) {
+        altParts.push((lang === 'fr' ? 'Ce qui a aidé' : 'What helped') + ': ' + a);
+      } else if (q.includes('three primary') || q.includes('trois principaux') || q.includes('sought to relieve') || q.includes('cherché à soulager') || q.includes('identify') || q.includes('please identify')) {
+        altParts.push((lang === 'fr' ? 'Notes' : 'Notes') + ': ' + a);
+      } else if (q.includes('explored') || q.includes('exploré') || q.includes('following')) {
+        altParts.push((lang === 'fr' ? 'Traitements essayés' : 'Treatments tried') + ': ' + a);
       }
     }
-    if (altDetails.length) social_habits.push({ habit: lang === 'fr' ? 'Traitements alternatifs' : 'Alternative treatments', detail: altDetails.join('\n') });
+    if (altParts.length) social_habits.push({ habit: lang === 'fr' ? 'Traitements alternatifs' : 'Alternative treatments', detail: altParts.join('\n') });
   }
 
-  // New approaches → social habits
+  // New approaches → social habits (labelled)
   const newIdx = lines.findIndex(l => l.toUpperCase().includes('INTEREST IN NEW APPROACHES') || l.toUpperCase().includes('INTÉRÊT POUR DE NOUVELLES'));
   if (newIdx !== -1) {
-    const newDetails = [];
-    for (let i = newIdx; i < Math.min(newIdx + 20, lines.length); i++) {
-      if (lines[i].startsWith('Q:') && i + 1 < lines.length) {
-        const a = getMultilineAnswer(lines, i + 1);
-        if (a && !isNoAnswer(a, lang)) newDetails.push(a);
+    const newParts = [];
+    for (let i = newIdx; i < lines.length; i++) {
+      const l = lines[i];
+      if (i > newIdx && !l.startsWith('Q:') && !l.startsWith('A:') && l === l.toUpperCase() && l.trim().length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(l)) break;
+      if (!l.startsWith('Q:')) continue;
+      const q = l.slice(2).trim().toLowerCase();
+      const a = getMultilineAnswer(lines, i + 1);
+      if (!a || isNoAnswer(a, lang)) continue;
+      if (['yes','oui','no','non'].includes(a.trim().toLowerCase())) continue;
+      if (q.includes('types') || q.includes('interested') || q.includes('intéressé')) {
+        newParts.push((lang === 'fr' ? 'Intérêts' : 'Interested in') + ': ' + a);
+      } else if (q.includes('specific') || q.includes('spécifiques') || q.includes('heard about')) {
+        newParts.push((lang === 'fr' ? 'Approches spécifiques' : 'Specific approaches') + ': ' + a);
+      } else if (q.includes('support') || q.includes('ressources') || q.includes('resources')) {
+        newParts.push((lang === 'fr' ? 'Soutien souhaité' : 'Additional support') + ': ' + a);
+      } else if (q.includes('important')) {
+        newParts.push((lang === 'fr' ? 'Importance des approches basées sur la recherche' : 'Importance of evidence-based approaches') + ': ' + a);
+      } else {
+        newParts.push(a);
       }
     }
-    if (newDetails.length) social_habits.push({ habit: lang === 'fr' ? 'Nouvelles approches' : 'New approaches', detail: newDetails.join('\n') });
+    if (newParts.length) social_habits.push({ habit: lang === 'fr' ? 'Nouvelles approches' : 'New approaches', detail: newParts.join('\n') });
   }
 
   return { medications, social_habits };
@@ -645,54 +782,129 @@ function parseLifestyle(text, lang) {
     if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Sommeil' : 'Sleep', detail: details.join('\n') });
   }
 
-  // Mental wellbeing
+  // Mental wellbeing — with question labels
+  const mwbLabels_fr = {
+    'évaluer': 'Évaluation', 'comment vous sentez': 'Évaluation', 'qualité': 'Qualité',
+    'fréquence': 'Fréquence', 'souvent': 'Fréquence', 'combien': 'Fréquence',
+    'stratégie': 'Stratégies', 'gérer': 'Stratégies', 'façon': 'Stratégies', 'activit': 'Activités',
+    'amélior': 'Évolution', 'changé': 'Évolution', 'mieux': 'Évolution',
+    'soutien': 'Soutien social', 'entourage': 'Soutien social', 'famille': 'Soutien social'
+  };
+  const mwbLabels_en = {
+    'rate': 'Rating', 'how do you feel': 'Rating', 'quality': 'Quality',
+    'frequency': 'Frequency', 'often': 'Frequency', 'how many': 'Frequency',
+    'strateg': 'Strategies', 'manag': 'Strategies', 'activit': 'Activities',
+    'improv': 'Changes', 'better': 'Changes', 'changed': 'Changes',
+    'support': 'Social support', 'family': 'Social support', 'friends': 'Social support'
+  };
+  const mwbLabelMap = lang === 'fr' ? mwbLabels_fr : mwbLabels_en;
+
   const mwbIdx = lines.findIndex(l => l.toUpperCase().includes('MENTAL WELLBEING') || l.toUpperCase().includes('BIEN-ÊTRE MENTAL'));
   if (mwbIdx !== -1) {
-    const details = readSection(mwbIdx, null);
+    const details = readSection(mwbIdx, q => {
+      const ql = q.toLowerCase();
+      const match = Object.entries(mwbLabelMap).find(([k]) => ql.includes(k));
+      return match ? match[1] : null;
+    });
     if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Bien-être mental' : 'Mental wellbeing', detail: details.join('\n') });
   }
 
-  // Physical activity
+  // Physical activity — with question labels
+  const paLabels_fr = {
+    'fréquence': 'Fréquence', 'fois': 'Fréquence', 'combien': 'Fréquence',
+    'durée': 'Durée', 'minutes': 'Durée', 'longtemps': 'Durée',
+    'type': 'Type', 'activité': 'Type', 'exercice': 'Type', 'sport': 'Type',
+    'évaluer': 'Niveau', 'intensité': 'Intensité', 'difficul': 'Difficulté'
+  };
+  const paLabels_en = {
+    'frequency': 'Frequency', 'often': 'Frequency', 'how many times': 'Frequency',
+    'duration': 'Duration', 'minutes': 'Duration', 'long': 'Duration',
+    'type': 'Type', 'activity': 'Type', 'exercise': 'Type',
+    'rate': 'Level', 'intensity': 'Intensity', 'difficult': 'Difficulty'
+  };
+  const paLabelMap = lang === 'fr' ? paLabels_fr : paLabels_en;
+
   const paIdx = lines.findIndex(l => l.toUpperCase().includes('PHYSICAL ACTIVITY') || l.toUpperCase().includes('ACTIVITÉ PHYSIQUE'));
   if (paIdx !== -1) {
-    const details = readSection(paIdx, null);
+    const details = readSection(paIdx, q => {
+      const ql = q.toLowerCase();
+      const match = Object.entries(paLabelMap).find(([k]) => ql.includes(k));
+      return match ? match[1] : null;
+    });
     if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Activité physique' : 'Physical activity', detail: details.join('\n') });
   }
 
-  // Nutrition
+  // Nutrition — with question labels
+  const nutrLabels_fr = {
+    'régime': 'Régime', 'alimentation globale': 'Évaluation', 'diète': 'Régime',
+    'repas': 'Repas par jour', 'fois par jour': 'Repas par jour',
+    'eau': 'Hydratation', 'litre': 'Hydratation', 'hydrat': 'Hydratation',
+    'faim': 'Signaux faim/satiété', 'satiété': 'Signaux faim/satiété',
+    'satisfait': 'Satisfaction', 'évaluer': 'Évaluation'
+  };
+  const nutrLabels_en = {
+    'diet': 'Diet', 'eating': 'Diet type',
+    'meals': 'Meals per day', 'times per day': 'Meals per day',
+    'water': 'Hydration', 'litre': 'Hydration', 'hydrat': 'Hydration',
+    'hunger': 'Hunger/fullness cues', 'satiety': 'Hunger/fullness cues', 'fullness': 'Hunger/fullness cues',
+    'satisf': 'Satisfaction', 'rate': 'Rating'
+  };
+  const nutrLabelMap = lang === 'fr' ? nutrLabels_fr : nutrLabels_en;
+
   const nutrIdx = lines.findIndex(l => l.toUpperCase() === 'NUTRITION');
   if (nutrIdx !== -1) {
-    const details = readSection(nutrIdx, null);
+    const details = readSection(nutrIdx, q => {
+      const ql = q.toLowerCase();
+      const match = Object.entries(nutrLabelMap).find(([k]) => ql.includes(k));
+      return match ? match[1] : null;
+    });
     if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Nutrition' : 'Nutrition', detail: details.join('\n') });
   }
 
-  // Caffeine — separate entry
-  const cafIdx = lines.findIndex(l => l.toUpperCase().includes('CAFFEINE') || l.toUpperCase().includes('CAFÉINE'));
-  if (cafIdx !== -1) {
-    const details = readSection(cafIdx, null);
-    if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Caféine' : 'Caffeine', detail: details.join('\n') });
+  // Substance use — label each answer with its question context
+  // Handles both separate sections (CAFFEINE / ALCOHOL / TOBACCO) and combined (SUBSTANCE USE)
+  const substanceKeywords = {
+    caffeine:  ['caffeine', 'caféine', 'café', 'coffee', 'cup', 'tasse'],
+    alcohol:   ['alcohol', 'alcool', 'drink', 'boisson', 'vin', 'bière', 'wine', 'beer'],
+    tobacco:   ['tobacco', 'tabac', 'smok', 'cigarette', 'vape', 'fum'],
+    cannabis:  ['cannabis', 'marijuana', 'weed'],
+  };
+
+  function labelSubstance(q, lang) {
+    const ql = q.toLowerCase();
+    if (substanceKeywords.caffeine.some(k => ql.includes(k))) return lang === 'fr' ? 'Caféine' : 'Caffeine';
+    if (substanceKeywords.alcohol.some(k => ql.includes(k))) return lang === 'fr' ? 'Alcool' : 'Alcohol';
+    if (substanceKeywords.tobacco.some(k => ql.includes(k))) return lang === 'fr' ? 'Tabac' : 'Tobacco';
+    if (substanceKeywords.cannabis.some(k => ql.includes(k))) return lang === 'fr' ? 'Cannabis' : 'Cannabis';
+    return null;
   }
 
-  // Alcohol — separate entry
-  const alcIdx = lines.findIndex(l => l.toUpperCase() === 'ALCOHOL' || l.toUpperCase() === 'ALCOOL');
-  if (alcIdx !== -1) {
-    const details = readSection(alcIdx, null);
-    if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Alcool' : 'Alcohol', detail: details.join('\n') });
+  // Collect all substance-related sections
+  const substanceSectionKeywords = ['CAFFEINE', 'CAFÉINE', 'ALCOHOL', 'ALCOOL', 'TOBACCO', 'TABAC',
+    'SUBSTANCE USE', 'HABITUDES DE CONSOMMATION', 'CANNABIS'];
+  const subParts = [];
+  const processedSubLines = new Set();
+
+  for (let si = 0; si < lines.length; si++) {
+    const lUpper = lines[si].toUpperCase().trim();
+    if (!substanceSectionKeywords.some(k => lUpper === k || lUpper.includes(k))) continue;
+    // Found a substance section — read its Q&A pairs with labels
+    for (let i = si + 1; i < lines.length; i++) {
+      if (processedSubLines.has(i)) continue;
+      const l = lines[i];
+      if (!l.startsWith('Q:') && !l.startsWith('A:') && l === l.toUpperCase() && l.trim().length > 3 && /[A-ZÀ-Ÿ]{3,}/.test(l)) break;
+      if (!l.startsWith('Q:')) continue;
+      const q = l.slice(2).trim();
+      const a = getMultilineAnswer(lines, i + 1);
+      if (!a || isNoAnswer(a, lang)) continue;
+      if (['yes','oui','no','non'].includes(a.trim().toLowerCase())) continue;
+      processedSubLines.add(i);
+      const label = labelSubstance(q, lang);
+      subParts.push(label ? `${label}: ${a}` : a);
+    }
   }
 
-  // Tobacco — separate entry
-  const tobIdx = lines.findIndex(l => l.toUpperCase() === 'TOBACCO' || l.toUpperCase() === 'TABAC');
-  if (tobIdx !== -1) {
-    const details = readSection(tobIdx, null);
-    if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Tabac' : 'Tobacco', detail: details.join('\n') });
-  }
-
-  // Substances (catch-all for anything under HABITUDES DE CONSOMMATION not already covered)
-  const subIdx = lines.findIndex(l => l.toUpperCase().includes('SUBSTANCE USE') || l.toUpperCase().includes('HABITUDES DE CONSOMMATION'));
-  if (subIdx !== -1) {
-    const details = readSection(subIdx, null);
-    if (details.length) social_habits.push({ habit: lang === 'fr' ? 'Substances' : 'Substances', detail: details.join('\n') });
-  }
+  if (subParts.length) social_habits.push({ habit: lang === 'fr' ? 'Substances' : 'Substances', detail: subParts.join('\n') });
 
   return { social_habits };
 }
@@ -705,23 +917,58 @@ const FAMILY_SYSTEM_PROMPT = `You extract family medical history from free text 
 For each family member and each condition mentioned, return one entry:
 - member: MUST be exactly one of: Mother, Father, Daughter, Son, Sister, Brother, Cousin, Maternal Grandfather, Maternal Grandmother, Maternal Sibling, Paternal Grandfather, Paternal Grandmother, Paternal Sibling, Other
 - condition: common English medical term searchable in ICD-10. Use SIMPLE, COMMON terms — not overly specific subtypes.
-  RULES: "hypertension" not "portal hypertension", "type 2 diabetes" not "neonatal diabetes", "breast cancer" not "invasive ductal carcinoma", "anxiety" not "generalized anxiety disorder". Use the most general accurate term.
+  RULES:
+- "hypertension" not "portal hypertension"
+- "type 2 diabetes" not "neonatal diabetes"  
+- "gestational diabetes" not "syndrome of infant of mother with gestational diabetes" (use the mother's condition, not the infant's)
+- "histamine intolerance" or "food allergy" not "poisoning by histamine antagonists" (allergies/reactions are not poisonings)
+- "irritable bowel syndrome" not any specific subtype
+- "breast cancer" not "invasive ductal carcinoma"
+- "chronic fatigue" not "rhinitis"
+- "anxiety" not "generalized anxiety disorder"
+Always use the patient's own condition, not a related condition affecting others. Use the simplest direct English translation.
 - description: any extra context the patient provided (age at diagnosis, treatment, outcome)
 
 Map French: Père/Papa=Father, Mère/Maman=Mother, Frère=Brother, Sœur=Sister, Fille=Daughter, Fils=Son
+Common French medical abbreviations: MAB/TAB = Trouble Affectif Bipolaire = Bipolar disorder, TDA/TDAH = ADHD, SII = Irritable bowel syndrome, DG = Gestational diabetes, HTA = Hypertension, DB/DT2 = Type 2 diabetes, SEP = Multiple sclerosis, AVC = Stroke, IRC = Chronic kidney disease, MPOC = COPD
 Return ONLY valid JSON array, no markdown: [{"member":"...","condition":"...","description":"..."}]`;
 
 async function parseFamilyHistory(rawText, motherMenopause, apiKey) {
   if (!rawText && !motherMenopause) return [];
+
+  // Mother menopause — hardcoded N959 with full description including family history context
+  // Also incorporate any reproductive/menopause info from the main family history text
+  let menopauseDesc = '';
+  if (rawText) {
+    // Extract mother-specific reproductive mentions from raw family history text
+    const motherLines = rawText.split(/[.!?\n]/).filter(s => {
+      const sl = s.toLowerCase();
+      return (sl.includes('mère') || sl.includes('mother') || sl.includes('mom') || sl.includes('maman')) &&
+             (sl.includes('hystérectomie') || sl.includes('hysterectomy') || sl.includes('fibrom') ||
+              sl.includes('ménopause') || sl.includes('menopause') || sl.includes('hormono') ||
+              sl.includes('saignement') || sl.includes('bleeding') || sl.includes('uterus') || sl.includes('utérus'));
+    });
+    if (motherLines.length > 0) menopauseDesc = motherLines.join('. ').trim();
+  }
+  if (motherMenopause && !isNoAnswer(motherMenopause, 'en') &&
+      !motherMenopause.toLowerCase().includes('not sure') &&
+      !motherMenopause.toLowerCase().includes('pas certaine') &&
+      !motherMenopause.toLowerCase().includes('i am not sure') &&
+      !motherMenopause.toLowerCase().includes('je ne sais pas') &&
+      !motherMenopause.toLowerCase().includes('voir détails')) {
+    menopauseDesc = menopauseDesc ? menopauseDesc + ' | ' + motherMenopause : motherMenopause;
+  }
+  const menopauseEntry = menopauseDesc ? { member: 'Mother', condition: 'N959', description: menopauseDesc } : null;
+
   if (!apiKey) {
-    // No API key — return raw text as a single Other entry
     const entries = [];
     if (rawText) entries.push({ member: 'Other', condition: rawText, description: '' });
-    if (motherMenopause) entries.push({ member: 'Mother', condition: 'menopause history', description: motherMenopause });
+    if (menopauseEntry) entries.push(menopauseEntry);
     return entries;
   }
 
-  const prompt = `Extract family history from this text:\n${rawText}\n${motherMenopause ? 'Mother menopause history: ' + motherMenopause : ''}`;
+  // Only send main family history text to API — not mother menopause (handled above)
+  const prompt = `Extract family history from this text:\n${rawText}`;
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -744,11 +991,15 @@ async function parseFamilyHistory(rawText, motherMenopause, apiKey) {
     const raw = data.content.map(b => b.text || '').join('');
     const start = raw.indexOf('[');
     const end = raw.lastIndexOf(']');
-    if (start === -1) return [];
-    return JSON.parse(raw.slice(start, end + 1));
+    if (start === -1) return menopauseEntry ? [menopauseEntry] : [];
+    const results = JSON.parse(raw.slice(start, end + 1));
+    if (menopauseEntry) results.push(menopauseEntry);
+    return results;
   } catch (e) {
     console.error('Family history API error:', e);
-    return rawText ? [{ member: 'Other', condition: rawText, description: '' }] : [];
+    const fallback = rawText ? [{ member: 'Other', condition: rawText, description: '' }] : [];
+    if (menopauseEntry) fallback.push(menopauseEntry);
+    return fallback;
   }
 }
 

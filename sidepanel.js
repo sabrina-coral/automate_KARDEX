@@ -648,7 +648,7 @@ async function startFill() {
         }
 
         async function clickSave(plus) {
-          for (let attempt = 0; attempt < 30; attempt++) {
+          for (let attempt = 0; attempt < 60; attempt++) {
             const allBtns = document.querySelectorAll("button");
             for (const b of allBtns) {
               if (b.offsetParent === null) continue;
@@ -968,24 +968,48 @@ async function startFill() {
               clickAt(famRect.x + 20, famRect.y + famRect.height / 2);
               famDiag.focus();
               await sleep(D.S);
-              reactSet(famDiag, item.condition);
+              // If condition is already an ICD code (e.g. N959), search by code for exact match
+              const isIcdCode = /^[A-Z][0-9]/.test(item.condition.trim());
+              const searchTerm = isIcdCode ? item.condition.trim().split(' ')[0] : item.condition;
+              reactSet(famDiag, searchTerm);
               await sleep(D.L);
 
-              // Click first autocomplete suggestion (span.pointer or span:not([class]))
+              // Select best matching autocomplete suggestion
+              // Prefer: exact/partial match on search term, avoid overly specific subtypes
               let famConfirmed = false;
               for (let w = 0; w < 20; w++) {
-                const pointerSpan = document.querySelector(".fmp-autocomplete span.pointer");
-                if (pointerSpan && pointerSpan.offsetParent !== null) {
-                  pointerSpan.click(); await sleep(D.M); famConfirmed = true;
-                  log("  Family ICD selected: " + pointerSpan.textContent.trim().slice(0,40)); break;
-                }
                 const fmp = document.querySelector(".fmp-autocomplete");
                 if (fmp && fmp.offsetParent !== null) {
-                  const spans = fmp.querySelectorAll("span:not([class])");
-                  for (const sp of spans) {
-                    if (sp.offsetParent !== null) {
-                      sp.click(); await sleep(D.M); famConfirmed = true;
-                      log("  Family span selected: " + sp.textContent.trim().slice(0,40)); break;
+                  const allSpans = Array.from(fmp.querySelectorAll("span.pointer, span:not([class])"))
+                    .filter(s => s.offsetParent !== null && s.textContent.trim().length > 3);
+
+                  if (allSpans.length > 0) {
+                    const termLower = searchTerm.toLowerCase();
+                    // Score each option — higher = better match
+                    const scored = allSpans.map(sp => {
+                      const txt = sp.textContent.trim().toLowerCase();
+                      let score = 0;
+                      // Exact word match in the label text (after ICD code)
+                      const label = txt.replace(/^[a-z][0-9]+\s+/i, '');
+                      if (label.startsWith(termLower)) score += 10;
+                      else if (label.includes(termLower)) score += 5;
+                      // Boost general/uncomplicated terms
+                      if (txt.includes('unspecified') || txt.includes('uncomplicated') || txt.includes('essential') || txt.includes('nos')) score += 3;
+                      // Penalise overly specific or wrong matches
+                      if (txt.includes('neonatal') || txt.includes('portal') || txt.includes('stroke') || txt.includes('retardation') || txt.includes('secondary to') || txt.includes('endocrine') || txt.includes('renal') || txt.includes('with complication')) score -= 20;
+                      if (txt.includes('rhinitis') || txt.includes('rhinopharyngitis') || txt.includes('sinusitis')) score -= 15;
+                      if (txt.includes('infant of mother') || txt.includes('syndrome of infant') || txt.includes('newborn') || txt.includes('fetus')) score -= 25;
+                      // Boost exact psychiatric matches
+                      if ((termLower.includes('bipolar') || termLower.includes('bipolaire')) && txt.includes('bipolar')) score += 15;
+                      if (txt.includes('poisoning') || txt.includes('adverse effect') || txt.includes('underdosing')) score -= 25;
+                      return { sp, score, txt };
+                    });
+                    scored.sort((a, b) => b.score - a.score);
+                    const best = scored[0];
+                    if (best.score > -10) {
+                      best.sp.click(); await sleep(D.M); famConfirmed = true;
+                      log("  Family span selected: " + best.txt.slice(0,50));
+                      break;
                     }
                   }
                 }
@@ -1178,21 +1202,15 @@ async function startFill() {
               medInp.dispatchEvent(new Event("input", { bubbles: true }));
               await sleep(D.XS);
 
-              // Step 1: Type medication name
+              // Click p-body first to establish focus on the page
+              const pBody = document.querySelector('div.p-body');
+              if (pBody) { pBody.click(); await sleep(D.S); }
+
+              // Type medication name
+              medInp.click(); medInp.focus(); await sleep(D.XS);
               reactSet(medInp, item.name); await sleep(D.M);
 
-              // Step 2: Fill Instructions BEFORE confirming — textarea doesn't affect Save state here
-              if (item.instructions) {
-                const instrTA = document.querySelector('[data-cy="patientMedicationView-instruction"]');
-                if (instrTA && instrTA.offsetParent !== null) {
-                  instrTA.click(); instrTA.focus();
-                  reactSet(instrTA, item.instructions);
-                  await sleep(D.XS);
-                  log("  Instructions: " + item.instructions.slice(0, 60));
-                }
-              }
-
-              // Step 3: Select Route dropdown
+              // Select Route dropdown
               const allSelects = Array.from(document.querySelectorAll("select")).filter(s => s.offsetParent !== null);
               if (allSelects.length > 0) {
                 const routeSel = allSelects[0];
@@ -1206,22 +1224,31 @@ async function startFill() {
                 }
               }
 
-              // Step 4: Click p-body LAST — this enables Save, nothing touches form after this
-              const pBody = document.querySelector('div.p-body');
+              // Fill Instructions
+              if (item.instructions) {
+                const instrTA = document.querySelector('[data-cy="patientMedicationView-instruction"]');
+                if (instrTA && instrTA.offsetParent !== null) {
+                  instrTA.click(); instrTA.focus();
+                  reactSet(instrTA, item.instructions);
+                  await sleep(D.XS);
+                  log("  Instructions: " + item.instructions.slice(0, 60));
+                }
+              }
+
+              // Click p-body again to confirm and enable Save
               if (pBody) { pBody.click(); await sleep(D.S); }
               else { medInp.focus(); medInp.blur(); await sleep(D.S); }
               const saveDisabled = document.querySelector('[data-cy="medicalItems-save"]')?.disabled;
-              log("  Med name: " + item.name + " | Save disabled: " + saveDisabled + " | Input value: " + medInp.value);
-              // If Save still disabled after p-body, click the instructions textarea (confirmed by user to enable Save)
+              log("  Med name: " + item.name + " | Save disabled: " + saveDisabled);
+
               if (saveDisabled) {
-                log("  Save still disabled — clicking instructions textarea as fallback");
-                const instrTA2 = document.querySelector('[data-cy="patientMedicationView-instruction"]');
-                if (instrTA2 && instrTA2.offsetParent !== null) {
-                  instrTA2.click(); instrTA2.focus(); await sleep(D.S);
-                  instrTA2.blur(); await sleep(D.XS);
-                }
-                log("  After textarea click: Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
+                // Last resort: click name field again then p-body
+                log("  Save still disabled — retrying");
+                medInp.click(); medInp.focus(); await sleep(D.S);
+                if (pBody) { pBody.click(); await sleep(D.S); }
+                log("  After retry: Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
               }
+
 
               log("  Pre-save: Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
               // Always use regular Save — we reopen manually for each entry
@@ -1238,6 +1265,12 @@ async function startFill() {
               if (cancelBtn && cancelBtn.offsetParent !== null) {
                 cancelBtn.click();
                 await sleep(D.M);
+                // Wait for KARDEX main view to reappear before trying next entry
+                for (let w = 0; w < 20; w++) {
+                  if (document.querySelector('[data-cy="medicalSummary-ActiveMedication"]')) break;
+                  await sleep(300);
+                }
+                await sleep(D.S);
               }
             }
           }
