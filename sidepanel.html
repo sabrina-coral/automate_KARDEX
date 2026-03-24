@@ -59,6 +59,7 @@ input.text-input:focus { outline: none; border-color: #1a6fc4; background: #fff;
 .check-item { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 9px; border-radius: 5px; border: 1px solid #e8e8e8; }
 .check-item.present { background: #e4f5ec; border-color: #a8dfc4; color: #1e7a4e; }
 .check-item.missing { background: #fff5f5; border-color: #fcc; color: #c0392b; }
+.check-item.optional { background: #f5f5f5; border-color: #ddd; color: #999; }
 
 .preview-box { background: #f7f9fc; border: 1px solid #dde4ee; border-radius: 6px; padding: 10px; font-size: 11px; line-height: 1.7; white-space: pre-wrap; max-height: 360px; overflow-y: auto; font-family: 'Menlo', monospace; color: #1a1a1a; }
 
@@ -135,6 +136,7 @@ hr.divider { border: none; border-top: 1px solid #eee; margin: 10px 0; }
     <div class="btn-row">
       <button class="btn btn-outline" id="btnRepaste" style="flex:1">← Re-paste</button>
       <button class="btn btn-green" id="btnFill" style="flex:2">Fill MYLE now →</button>
+      <button class="btn btn-outline" id="btnStop" style="flex:1;display:none;background:#fff3f3;border-color:#e74c3c;color:#e74c3c;">⏹ Stop</button>
     </div>
     <div class="hint" style="margin-top:7px;">Switch to the MYLE tab with the patient KARDEX open, then click Fill MYLE.</div>
   </div>
@@ -149,6 +151,7 @@ hr.divider { border: none; border-top: 1px solid #eee; margin: 10px 0; }
 
 </div>
 
-<script src="sidepanel.js"></script>
+<script src="parser.js"></script>
+  <script src="sidepanel.js"></script>
 </body>
 </html>

@@ -9,11 +9,14 @@ const SLOTS = [
 ];
 
 const QUESTIONNAIRE_LABELS = {
-  gynecological:      { en: "Gynecological history",     fr: "Historique gynécologique" },
-  medical_history:    { en: "Medical history",            fr: "Antécédents médicaux" },
-  medication_symptom: { en: "Medication & Symptom Mgmt", fr: "Gestion des médicaments" },
-  womens_symptoms:    { en: "Women's health symptoms",    fr: "Symptômes de santé féminine" },
-  lifestyle:          { en: "Lifestyle & habits",         fr: "Mode de vie" },
+  gynecological:      { en: "Gynecological history",       fr: "Historique gynécologique" },
+  medical_history:    { en: "Medical history",              fr: "Antécédents médicaux" },
+  medication_symptom: { en: "Medication & Symptom Mgmt",   fr: "Gestion des médicaments" },
+  womens_symptoms:    { en: "Women's health symptoms",      fr: "Symptômes de santé féminine" },
+  lifestyle:          { en: "Lifestyle & habits",           fr: "Mode de vie" },
+  hw_medical:         { en: "Healthy Weight — Medical",     fr: "Poids santé — Médicaments & symptômes" },
+  hw_lifestyle:       { en: "Healthy Weight — Lifestyle",   fr: "Poids santé — Mode de vie" },
+  hw_bmi:             { en: "Healthy Weight — Measurements",fr: "Poids santé — Taille/poids/IMC" },
 };
 
 const SECTION_META = [
@@ -27,26 +30,55 @@ const SECTION_META = [
   { key: "active_medications",  label: "Active Medications" },
 ];
 
-const SYSTEM_PROMPT = `You are a medical data transcription assistant. Extract and organize patient data from Coral questionnaires into MYLE KARDEX sections. Questionnaires may be French, English, or mixed.
+const SYSTEM_PROMPT = `You are a medical data transcription assistant. Extract and organize patient data from Coral health questionnaires into MYLE KARDEX sections. Preserve the original language of the questionnaire exactly (French stays French, English stays English).
 
-ACTIVE PROBLEMS: ONLY from Women Health Symptoms questionnaire. First entry always scale: diagnosis="Echelle des symptomes" description="0=Pas du tout\n1=Un peu\n2=Moderement\n3=Souvent\n4=Extremement". Then one entry per symptom category, skip Pas du tout, format each symptom on own line as "Symptom - Response X/4".
+SECTION MAPPING:
 
-MEDICAL HISTORY: From Antecedents medicaux, all True/positive conditions only, exclude surgical/family/obstetrical.
+ACTIVE PROBLEMS — ONLY from Women Health Symptoms questionnaire:
+- First entry always: diagnosis="Echelle des symptomes", description="0=Pas du tout\n1=Un peu\n2=Moderement\n3=Souvent\n4=Extremement" (or English equivalent if questionnaire is English)
+- Then one entry per symptom category that has at least one non-zero response
+- diagnosis = category name (e.g. Vasomoteurs, Neurologiques, Cardiovasculaires, Perturbations du sommeil, Sante gynecologique et sexuelle, Urinaires, Gastro-intestinaux, Musculosquelettiques, Cutanes et capillaires, Emotionnels et psychologiques, Impact sur la vie)
+- description = each symptom on its own line: "Symptom name - Response X/4" (skip Pas du tout/Not at all)
 
-SURGICAL HISTORY: From chirurgicaux section, include year and details.
+MEDICAL HISTORY — from Antecedents medicaux, all True/positive conditions only (exclude surgical/family/obstetrical sections)
 
-OBSTETRICAL HISTORY: From Historique gynecologique and reproductive section.
+SURGICAL HISTORY — from Antecedents chirurgicaux, include procedure name, year, details
 
-FAMILY HISTORY: From familiaux section. member MUST be exactly one of: Mother, Father, Daughter, Son, Sister, Brother, Cousin, Maternal Grandfather, Maternal Grandmother, Maternal Sibling, Paternal Grandfather, Paternal Grandmother, Paternal Sibling, Other. Map French: Mere=Mother, Pere=Father, Fille=Daughter, Fils=Son, Soeur=Sister, Frere=Brother. Use English clinical terms for conditions.
+OBSTETRICAL HISTORY — from Historique gynecologique AND reproductive section of Antecedents medicaux:
+- One entry for menstrual status and cycle details
+- One entry for SPM/PMS symptoms if present
+- One entry for pregnancy/delivery history
+- GTPALS: extract G (total pregnancies), T (term deliveries), P (premature), A (abortions/miscarriages), L (living children), S (stillbirths)
 
-SOCIAL HABITS: From THREE sources: (1) Mode de vie - all content, (2) Medications questionnaire Traitements alternatifs section, (3) Medications questionnaire Interet nouvelles approches section. habit=short label 1-3 words NEVER empty, detail=the values.
+FAMILY HISTORY — from Antecedents familiaux:
+- member: MUST be exactly one of: Mother, Father, Daughter, Son, Sister, Brother, Cousin, Maternal Grandfather, Maternal Grandmother, Maternal Sibling, Paternal Grandfather, Paternal Grandmother, Paternal Sibling, Other
+- Map French to English: Mere/Maman=Mother, Pere/Papa=Father, Frere=Brother, Soeur=Sister, Fille=Daughter, Fils=Son
+- condition: MUST be a standard ICD-10 searchable English medical term (sleep apnea, obesity, hysterectomy, hormone replacement therapy) — never vague terms
+- description: any additional context
 
-ACTIVE MEDICATIONS: From Medications questionnaire medications/supplements sections only.
+SOCIAL HABITS — from TWO sources, one entry per category:
+Source 1 - Gestion des symptomes / Medications questionnaire (alternative treatments + new approaches sections):
+  - habit="Traitements alternatifs", detail=what tried + symptoms targeted + what effective + rating
+  - habit="Nouvelles approches", detail=openness + interests + support needs
+Source 2 - Mode de vie et habitudes, in this order:
+  - habit="Echelles mode de vie", detail="Echelle sante: 1-Tres mediocre; 2-Mediocre; 3-Correcte; 4-Bonne; 5-Excellente | Echelle sommeil: 1-Tres faible; 2-Faible; 3-Moyenne; 4-Bonne; 5-Excellente" (or English if questionnaire is English)
+  - habit="Sante generale", detail=health rating + fatigue frequency
+  - habit="Sommeil", detail=hours + quality rating + schedule + how rested
+  - habit="Bien-etre mental", detail=mental health rating + mood swings + stress + concentration + social support
+  - habit="Activite physique", detail=frequency + duration + types + satisfaction
+  - habit="Nutrition", detail=diet type + meals/day + fruits/veg + water + hunger awareness + satisfaction
+  - habit="Substances", detail=caffeine + alcohol + tobacco
+- habit field: NEVER empty, always the category label above
+- detail field: all the values/answers for that category
 
-Return ONLY valid JSON no markdown:
-{"language":"fr","checklist":{"gynecological":true,"medical_history":true,"medication_symptom":true,"womens_symptoms":true,"lifestyle":true},"formatted_text":"formatted text","myle_data":{"active_problems":[{"diagnosis":"string","description":"string"}],"medical_history":[{"diagnosis":"string","description":"string"}],"surgical_history":[{"diagnosis":"string","description":"string"}],"psychiatric_history":[],"obstetrical_history":[{"diagnosis":"string","description":"string"}],"obstetrical_gtpalss":{"G":null,"T":null,"P":null,"A":null,"L":null,"S":null},"family_history":[{"member":"Mother|Father|Daughter|Son|Sister|Brother|Cousin|Maternal Grandfather|Maternal Grandmother|Maternal Sibling|Paternal Grandfather|Paternal Grandmother|Paternal Sibling|Other","condition":"string","description":"string"}],"social_habits":[{"habit":"short never empty","detail":"string"}],"active_medications":[{"name":"string","dosage":"string","frequency":"string","route":"string","instructions":"string"}]}}`
+ACTIVE MEDICATIONS — from Medications questionnaire, supplements and medications sections only:
+- name, dosage, frequency, route, instructions (include duration if mentioned)
+
+Return ONLY valid JSON, no markdown, no explanation:
+{"language":"fr","checklist":{"gynecological":true,"medical_history":true,"medication_symptom":true,"womens_symptoms":true,"lifestyle":true},"formatted_text":"full formatted text","myle_data":{"active_problems":[{"diagnosis":"string","description":"string"}],"medical_history":[{"diagnosis":"string","description":"string"}],"surgical_history":[{"diagnosis":"string","description":"string"}],"psychiatric_history":[],"obstetrical_history":[{"diagnosis":"string","description":"string"}],"obstetrical_gtpalss":{"G":null,"T":null,"P":null,"A":null,"L":null,"S":null},"family_history":[{"member":"Mother|Father|Daughter|Son|Sister|Brother|Cousin|Maternal Grandfather|Maternal Grandmother|Maternal Sibling|Paternal Grandfather|Paternal Grandmother|Paternal Sibling|Other","condition":"ICD10 searchable English term","description":"string"}],"social_habits":[{"habit":"category label never empty","detail":"string"}],"active_medications":[{"name":"string","dosage":"string","frequency":"string","route":"Oral","instructions":"string"}]}}`
 
 let extractedData = null;
+let fillAborted = false;
 
 // ── INIT ──────────────────────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
@@ -61,6 +93,19 @@ function wireButtons() {
   document.getElementById("testModeBtn").addEventListener("click", loadTestData);
   document.getElementById("btnRepaste").addEventListener("click", () => goTo(0));
   document.getElementById("btnFill").addEventListener("click", startFill);
+  document.getElementById("btnStop").addEventListener("click", async () => {
+    fillAborted = true;
+    await chrome.storage.local.set({ fillAborted: true });
+    document.getElementById("btnStop").textContent = "⏹ Stopping...";
+    document.getElementById("btnStop").disabled = true;
+    appendLog("⏹ Stop requested — will stop after current entry...");
+  });
+  document.getElementById("btnStop").addEventListener("click", () => {
+    fillAborted = true;
+    document.getElementById("btnStop").textContent = "⏹ Stopping...";
+    document.getElementById("btnStop").disabled = true;
+    appendLog("⏹ Stop requested — finishing current entry then stopping...");
+  });
   document.getElementById("doneBtn").addEventListener("click", resetAll);
   document.getElementById("apiKey").addEventListener("input", saveSlotState);
 }
@@ -233,12 +278,15 @@ function loadTestData() {
         { member: "Brother", condition: "obesity", description: "" }
       ],
       social_habits: [
-        { habit: "Tabac", detail: "Non-fumeuse" },
-        { habit: "Alcool", detail: "Hebdomadaire, 1-2 fois/semaine" },
-        { habit: "Sommeil", detail: "8-9h/nuit, qualite moyenne, reveils frequents" },
-        { habit: "Activite physique", detail: "Quotidienne, 30-60 min, cardio et musculation" },
-        { habit: "Traitements alternatifs", detail: "Promenades quotidiennes, alimentation saine" },
-        { habit: "Nouvelles approches", detail: "Ouverte: changements alimentaires, meditation, yoga, activite physique" }
+        { habit: "Echelles mode de vie", detail: "Echelle sante: 1-Tres mediocre; 2-Mediocre; 3-Correcte; 4-Bonne; 5-Excellente | Echelle sommeil: 1-Tres faible; 2-Faible; 3-Moyenne; 4-Bonne; 5-Excellente" },
+        { habit: "Auto-evaluation sante", detail: "Sante generale - Bonne 4/5 | Fatigue - Parfois" },
+        { habit: "Sommeil", detail: "8-9h/nuit | Se sent parfois reposee | Qualite moyenne 3/5 | Horaire principalement constant" },
+        { habit: "Bien-etre mental", detail: "Sante mentale - Bonne 4/5 | Sautes d'humeur occasionnelles | Stress occasionnel | Gestion par exercice | Concentration legerement pire qu'avant | Soutien emotionnel modere" },
+        { habit: "Activite physique", detail: "Quotidienne, 30-60 min | Cardio et entrainement en force | Tres satisfaite | Aucune limitation" },
+        { habit: "Nutrition", detail: "Aucun regime specifique | 3 repas/jour | Fruits et legumes 2-3x/jour | Eau 3-4L/jour | Quelque peu insatisfaite des habitudes" },
+        { habit: "Substances", detail: "Cafeine: 1-2 tasses/jour | Alcool: hebdomadairement 1-2x/semaine | Tabac: jamais" },
+        { habit: "Traitements alternatifs", detail: "Aucun traitement explore | Efficacite: faible" },
+        { habit: "Nouvelles approches", detail: "Ouverte aux nouvelles approches | Interessee par changements alimentaires | Importance approches scientifiques: neutre" }
       ],
       active_medications: [
         { name: "magnesium", dosage: "130mg", frequency: "Avant le coucher", route: "Oral", instructions: "Diglycinate de magnesium, depuis 3-4 mois" }
@@ -256,19 +304,16 @@ function loadTestData() {
 }
 
 async function processWithAI() {
-  const apiKey = document.getElementById("apiKey").value.trim();
-  if (!apiKey) {
-    setStatus("processStatus", "Enter your Anthropic API key first.", "error");
-    return;
-  }
-
-  const parts = [];
+  // Collect slot texts
+  const slots = {};
+  let hasContent = false;
   SLOTS.forEach(s => {
-    const val = document.getElementById("txt_" + s.id)?.value.trim();
-    if (val) parts.push("=== " + s.label + " ===\n" + val);
+    const val = document.getElementById("txt_" + s.id)?.value.trim() || "";
+    slots[s.id] = val;
+    if (val) hasContent = true;
   });
 
-  if (parts.length === 0) {
+  if (!hasContent) {
     setStatus("processStatus", "Paste at least one questionnaire first.", "error");
     return;
   }
@@ -276,49 +321,26 @@ async function processWithAI() {
   saveSlotState();
   const btn = document.getElementById("processBtn");
   btn.disabled = true;
+
+  // API key optional — only used for family history ICD normalization
+  const apiKey = document.getElementById("apiKey").value.trim();
+  const apiNote = apiKey ? "" : " (no API key — family history as raw text)";
+
   document.getElementById("processStatus").innerHTML =
-    '<div class="spinner"></div><span class="status-text">Processing ' + parts.length + ' questionnaire(s)... (~20s)</span>';
+    '<div class="spinner"></div><span class="status-text">Parsing questionnaires' + apiNote + '...</span>';
 
   try {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "anthropic-dangerous-direct-browser-access": "true"
-      },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 4000,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: "user", content: parts.join("\n\n") }]
-      })
-    });
-
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || "API error " + res.status);
-
-    const rawText = data.content.map(b => b.text || "").join("");
-    const clean = rawText.replace(/```json[\s\S]*?```|```[\s\S]*?```/g, m => m.replace(/```json|```/g, "")).trim();
-    const jsonStart = clean.indexOf("{");
-    const jsonEnd = clean.lastIndexOf("}");
-    if (jsonStart === -1 || jsonEnd === -1) throw new Error("No JSON found in AI response");
-    extractedData = JSON.parse(clean.slice(jsonStart, jsonEnd + 1));
-
-    // Persist so panel reloads don't lose the processed data
+    extractedData = await parseQuestionnaires(slots, apiKey);
     chrome.storage.local.set({ extractedData: JSON.stringify(extractedData) });
-
     renderChecklist(extractedData.checklist, extractedData.language);
     renderPreview(extractedData.formatted_text);
     renderProgressList(extractedData.myle_data);
     renderSectionToggles(extractedData.myle_data);
     goTo(1);
     setStatus("processStatus", "", "");
-
   } catch (err) {
     setStatus("processStatus", "Error: " + err.message, "error");
-    console.error("KARDEX AI error:", err);
+    console.error("KARDEX parse error:", err);
   }
 
   btn.disabled = false;
@@ -334,14 +356,47 @@ function setStatus(id, msg, cls) {
 function renderChecklist(checklist, lang) {
   const container = document.getElementById("checklist");
   container.innerHTML = "";
-  ["gynecological","medical_history","medication_symptom","womens_symptoms","lifestyle"].forEach(k => {
-    const present = checklist[k];
-    const lbl = (lang === "fr") ? QUESTIONNAIRE_LABELS[k].fr : QUESTIONNAIRE_LABELS[k].en;
-    const div = document.createElement("div");
-    div.className = "check-item " + (present ? "present" : "missing");
-    div.textContent = (present ? "✅ " : "❗ ") + lbl;
-    container.appendChild(div);
-  });
+
+  // Determine which questionnaire set is being used
+  const isHealthyWeight = checklist.hw_medical || checklist.hw_lifestyle || checklist.hw_bmi;
+  const isMenopause = checklist.gynecological || checklist.womens_symptoms || checklist.medication_symptom || checklist.lifestyle;
+
+  if (isHealthyWeight && !isMenopause) {
+    // Show only HW checklist items
+    ["hw_medical","hw_lifestyle","hw_bmi","medical_history"].forEach(k => {
+      const present = checklist[k];
+      const labelObj = QUESTIONNAIRE_LABELS[k];
+      if (!labelObj) return;
+      const lbl = (lang === "fr") ? labelObj.fr : labelObj.en;
+      const div = document.createElement("div");
+      div.className = "check-item " + (present ? "present" : "optional");
+      div.textContent = (present ? "✅ " : "➖ ") + lbl;
+      container.appendChild(div);
+    });
+  } else {
+    // Show menopause checklist items (default)
+    ["gynecological","medical_history","medication_symptom","womens_symptoms","lifestyle"].forEach(k => {
+      const present = checklist[k];
+      const labelObj = QUESTIONNAIRE_LABELS[k];
+      if (!labelObj) return;
+      const lbl = (lang === "fr") ? labelObj.fr : labelObj.en;
+      const div = document.createElement("div");
+      div.className = "check-item " + (present ? "present" : "optional");
+      div.textContent = (present ? "✅ " : "➖ ") + lbl;
+      container.appendChild(div);
+    });
+    // Also show any HW items if mixed
+    ["hw_medical","hw_lifestyle","hw_bmi"].forEach(k => {
+      if (!checklist[k]) return;
+      const labelObj = QUESTIONNAIRE_LABELS[k];
+      if (!labelObj) return;
+      const lbl = (lang === "fr") ? labelObj.fr : labelObj.en;
+      const div = document.createElement("div");
+      div.className = "check-item present";
+      div.textContent = "✅ " + lbl;
+      container.appendChild(div);
+    });
+  }
 }
 
 // ── PREVIEW ───────────────────────────────────────────────────────────────────
@@ -441,6 +496,11 @@ async function startFill() {
   if (!extractedData) return;
   goTo(2);
   appendLog("Looking for MYLE tab...");
+  document.getElementById("btnStop").style.display = "inline-block";
+  document.getElementById("btnStop").disabled = false;
+  document.getElementById("btnStop").textContent = "⏹ Stop";
+  fillAborted = false;
+  await chrome.storage.local.set({ fillAborted: false });
 
   try {
     const allTabs = await chrome.tabs.query({ currentWindow: true });
@@ -487,7 +547,7 @@ async function startFill() {
       world: "MAIN",
       func: async (dataStr) => {
         const d = JSON.parse(dataStr);
-        const D = { XS: 350, S: 600, M: 1000, SAVE: 2200 };
+        const D = { XS: 150, S: 300, M: 600, SAVE: 1500 };
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         // Click at specific screen coordinates to confirm free text entry
@@ -549,10 +609,22 @@ async function startFill() {
           // don't try to navigate — the panel handles its own reset after Save[+]
           const saveBtn = document.querySelector('[data-cy="medicalItems-save"]');
           if (saveBtn && saveBtn.offsetParent !== null) {
-            // Panel is still open (Save[+] was used) — just wait for form to reset
-            log("Panel still open after Save[+], waiting for reset...");
-            await sleep(D.M);
-            return true;
+            // Panel still open after Save[+] — click Cancel and reopen with [+]
+            // This gives us a clean fresh panel every time
+            log("Panel still open after Save[+], cancelling and reopening...");
+            const cancelBtn = document.querySelector('[data-cy="medicalItems-cancel"]');
+            if (cancelBtn && cancelBtn.offsetParent !== null) {
+              cancelBtn.click();
+              await sleep(D.M);
+              log("  Cancelled, waiting for KARDEX view...");
+              // Wait for the KARDEX summary to reappear
+              for (let w = 0; w < 20; w++) {
+                if (document.querySelector('[data-cy="medicalSummary-ActiveMedication"]')) break;
+                await sleep(200);
+              }
+              await sleep(D.S);
+            }
+            // Now fall through to click [+] for a fresh panel
           }
 
           // Panel is closed — we are back on main KARDEX view, click [+]
@@ -612,7 +684,7 @@ async function startFill() {
         }
 
         async function clickSave(plus) {
-          for (let attempt = 0; attempt < 20; attempt++) {
+          for (let attempt = 0; attempt < 60; attempt++) {
             const allBtns = document.querySelectorAll("button");
             for (const b of allBtns) {
               if (b.offsetParent === null) continue;
@@ -656,7 +728,26 @@ async function startFill() {
 
         async function cancelPanel() {
           const c = document.querySelector('[data-cy="medicalItems-cancel"]');
-          if (c) { c.click(); await sleep(D.M); }
+          if (c && c.offsetParent !== null) {
+            c.click();
+            await sleep(D.M);
+            // Wait for KARDEX main view to reappear
+            for (let w = 0; w < 15; w++) {
+              if (document.querySelector('[data-cy="medicalSummary-ActiveMedication"]') ||
+                  document.querySelector('[data-cy="medicalSummary-SocialHabits"]') ||
+                  document.querySelector('[data-cy="medicalSummary-FamilyHistory"]')) break;
+              await sleep(300);
+            }
+            await sleep(D.S);
+          }
+        }
+
+        // Abort check — reads chrome.storage flag set by stop button
+        async function checkAbort() {
+          try {
+            const r = await new Promise(res => chrome.storage.local.get("fillAborted", res));
+            return r.fillAborted === true;
+          } catch(e) { return false; }
         }
 
         const CYMAP = {
@@ -680,6 +771,7 @@ async function startFill() {
 
         // Fill diagnosis-type sections
         for (const key of ["active_problems","medical_history","surgical_history","psychiatric_history","obstetrical_history"]) {
+          if (await checkAbort()) { log("Fill stopped by user"); return; }
           const items = d[key] || [];
           if (!items.length) continue;
           progress(key, "opening...", "running", "Opening " + key + "...");
@@ -693,14 +785,13 @@ async function startFill() {
             progress(key, (i+1)+"/"+items.length, "running", "  -> " + item.diagnosis);
             try {
               const inp = await waitForPanel();
-              inp.focus(); reactSet(inp, item.diagnosis); await sleep(D.S);
+              inp.focus(); reactSet(inp, item.diagnosis); await sleep(D.XS);
               await fillDesc(item.description);
               await selectRadio(RADIO[key]);
               await clickSave(!isLast);
               if (!isLast) {
-                await sleep(D.S);
                 await openSection(CYMAP[key]);
-                await sleep(D.M);
+                await sleep(D.XS);
               }
             } catch(err) {
               progress(key, "error", "error", "  Error: " + err.message);
@@ -810,6 +901,7 @@ async function startFill() {
           return false;
         }
 
+        if (await checkAbort()) { log("Fill stopped by user"); return; }
         const fam = d.family_history || [];
         if (fam.length) {
           progress("family_history", "opening...", "running", "Opening Family History...");
@@ -912,31 +1004,92 @@ async function startFill() {
               clickAt(famRect.x + 20, famRect.y + famRect.height / 2);
               famDiag.focus();
               await sleep(D.S);
-              reactSet(famDiag, item.condition);
+              // If condition is already an ICD code (e.g. N959), search by code for exact match
+              const isIcdCode = /^[A-Z][0-9]/.test(item.condition.trim());
+              let searchTerm = isIcdCode ? item.condition.trim().split(' ')[0] : item.condition;
+              // Use shorter search terms for conditions that have better autocomplete with fewer words
+              const termLow2 = item.condition.toLowerCase();
+              if (termLow2.includes('hypercholesterol') || termLow2.includes('hypercholestérol')) searchTerm = 'hypercholest';
+              else if (termLow2.includes('type 2 diabetes') || termLow2.includes('diabète de type 2')) searchTerm = 'type 2 diabetes';
+              else if (termLow2.includes('gestational diabetes') || termLow2.includes('diabète gestationnel')) searchTerm = 'gestational diabetes';
+              reactSet(famDiag, searchTerm);
               await sleep(D.L);
 
-              // Click first autocomplete suggestion (span.pointer or span:not([class]))
+              // Select best matching autocomplete suggestion
+              // Prefer: exact/partial match on search term, avoid overly specific subtypes
               let famConfirmed = false;
               for (let w = 0; w < 20; w++) {
-                const pointerSpan = document.querySelector(".fmp-autocomplete span.pointer");
-                if (pointerSpan && pointerSpan.offsetParent !== null) {
-                  pointerSpan.click(); await sleep(D.M); famConfirmed = true;
-                  log("  Family ICD selected: " + pointerSpan.textContent.trim().slice(0,40)); break;
-                }
                 const fmp = document.querySelector(".fmp-autocomplete");
                 if (fmp && fmp.offsetParent !== null) {
-                  const spans = fmp.querySelectorAll("span:not([class])");
-                  for (const sp of spans) {
-                    if (sp.offsetParent !== null) {
-                      sp.click(); await sleep(D.M); famConfirmed = true;
-                      log("  Family span selected: " + sp.textContent.trim().slice(0,40)); break;
+                  const allSpans = Array.from(fmp.querySelectorAll("span.pointer, span:not([class])"))
+                    .filter(s => s.offsetParent !== null && s.textContent.trim().length > 3);
+
+                  if (allSpans.length > 0) {
+                    const termLower = searchTerm.toLowerCase();
+                    // Score each option — higher = better match
+                    const scored = allSpans.map(sp => {
+                      const txt = sp.textContent.trim().toLowerCase();
+                      let score = 0;
+                      // Exact word match in the label text (after ICD code)
+                      const label = txt.replace(/^[a-z][0-9]+\s+/i, '');
+                      if (label.startsWith(termLower)) score += 10;
+                      else if (label.includes(termLower)) score += 5;
+                      // Boost general/uncomplicated terms
+                      if (txt.includes('unspecified') || txt.includes('uncomplicated') || txt.includes('essential') || txt.includes('nos')) score += 3;
+                      // Penalise overly specific or wrong matches
+                      if (txt.includes('neonatal') || txt.includes('portal') || txt.includes('stroke') || txt.includes('retardation') || txt.includes('secondary to') || txt.includes('endocrine') || txt.includes('renal') || txt.includes('with complication')) score -= 20;
+                      if (txt.includes('ketoacidosis') || txt.includes('hyperosmolarity') || txt.includes('with coma') || txt.includes('with hyperglycaemia')) score -= 15;
+                      if (txt.includes('rhinitis') || txt.includes('rhinopharyngitis') || txt.includes('sinusitis')) score -= 15;
+                      if (txt.includes('erythrocytosis') || txt.includes('erythrocyte') || txt.includes('polycythaemia')) score -= 25;
+                      // Boost familial/pure matches for cholesterol searches
+                      if ((termLower.includes('cholesterol') || termLower.includes('hypercholest')) && (txt.includes('pure') || txt.includes('familial'))) score += 10;
+                      if (txt.includes('infant of mother') || txt.includes('syndrome of infant') || txt.includes('newborn') || txt.includes('fetus')) score -= 25;
+                      // Boost exact psychiatric matches
+                      if ((termLower.includes('bipolar') || termLower.includes('bipolaire')) && txt.includes('bipolar')) score += 15;
+                      if (txt.includes('poisoning') || txt.includes('adverse effect') || txt.includes('underdosing')) score -= 25;
+                      return { sp, score, txt };
+                    });
+                    scored.sort((a, b) => b.score - a.score);
+                    const best = scored[0];
+                    if (best.score > -10) {
+                      best.sp.click(); await sleep(D.M); famConfirmed = true;
+                      log("  Family span selected: " + best.txt.slice(0,50));
+                      break;
                     }
                   }
                 }
                 if (famConfirmed) break;
                 await sleep(200);
               }
-              if (!famConfirmed) log("  Family: no autocomplete appeared for: " + item.condition);
+              if (!famConfirmed) {
+                log("  Family: no autocomplete for '" + item.condition + "', trying fallback terms");
+                // Try progressively simpler search terms
+                const fallbackTerms = [
+                  item.condition.split(" ").slice(0,2).join(" "), // first 2 words
+                  item.condition.split(" ")[0],                    // first word only
+                  "history",                                        // generic fallback
+                  "other"                                           // last resort
+                ];
+                for (const term of fallbackTerms) {
+                  if (famConfirmed) break;
+                  famDiag.value = "";
+                  famDiag.dispatchEvent(new Event("input", { bubbles: true }));
+                  await sleep(D.XS);
+                  reactSet(famDiag, term);
+                  await sleep(D.L);
+                  for (let w2 = 0; w2 < 12; w2++) {
+                    const ps = document.querySelector(".fmp-autocomplete span.pointer");
+                    if (ps && ps.offsetParent !== null) { ps.click(); await sleep(D.M); famConfirmed = true; log("  Family fallback '" + term + "': " + ps.textContent.trim().slice(0,40)); break; }
+                    const fmp2 = document.querySelector(".fmp-autocomplete");
+                    if (fmp2 && fmp2.offsetParent !== null) {
+                      const sp2 = fmp2.querySelector("span:not([class])");
+                      if (sp2 && sp2.offsetParent !== null) { sp2.click(); await sleep(D.M); famConfirmed = true; log("  Family fallback span '" + term + "': " + sp2.textContent.trim().slice(0,40)); break; }
+                    }
+                    await sleep(200);
+                  }
+                }
+              }
+              if (!famConfirmed) log("  Family: all fallbacks failed for: " + item.condition);
               log("  Family Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
 
               // STEP 3: Fill Problem Description textarea
@@ -966,6 +1119,7 @@ async function startFill() {
 
         // ── SOCIAL HABITS ──
         // Panel has: Social Habit (text input), Exposure Details (textarea), Notes (textarea)
+        if (await checkAbort()) { log("Fill stopped by user"); return; }
         const social = d.social_habits || [];
         if (social.length) {
           progress("social_habits","opening...","running","Opening Social Habits...");
@@ -975,47 +1129,51 @@ async function startFill() {
             const item = social[i]; const isLast = i === social.length - 1;
             progress("social_habits",(i+1)+"/"+social.length,"running","  -> "+item.habit);
             try {
-              // Wait for panel to fully load
+              // Wait for panel and input to be ready
               await sleep(D.M);
               const socialInp = await waitForEl("risk-factor-input");
               if (!socialInp) { log("  Social: input never appeared"); continue; }
-              log("  Social: input found, scrolling into view");
 
-              // Scroll into view and wait
+              // ALWAYS click socialInp first to reset focus to the right field
+              // This is critical for 2nd+ entries where focus may be on exposure details
               socialInp.scrollIntoView({ block: "center" });
-              await sleep(D.M);
+              await sleep(D.S);
+              socialInp.click();
+              socialInp.focus();
+              await sleep(D.S);
+              log("  Social focused: " + document.activeElement.getAttribute("data-cy"));
 
-              // Tab 5 times from the [+] button area to reach the input
-              // (confirmed by user that tab 5x reaches the right field)
+              // Tab 5 times — starting from socialInp which we just focused
               for (let t = 0; t < 5; t++) {
                 document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
                 document.activeElement.dispatchEvent(new KeyboardEvent("keyup",   { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
                 await sleep(200);
-                log("  Tab " + (t+1) + " -> focused: " + (document.activeElement.getAttribute("data-cy") || document.activeElement.tagName));
               }
+              // Click socialInp again to ensure we're in the right field
+              socialInp.click();
+              socialInp.focus();
+              await sleep(D.S);
+              log("  Social active after tabs+click: " + document.activeElement.getAttribute("data-cy"));
 
-              // Now type into whatever is focused
-              const activeInp = document.activeElement;
-              log("  Active after tabs: " + activeInp.tagName + " " + activeInp.getAttribute("data-cy") + " " + activeInp.className?.slice(0,30));
-              if (activeInp && (activeInp.tagName === "INPUT" || activeInp.tagName === "TEXTAREA")) {
-                activeInp.value = "";
-                activeInp.dispatchEvent(new Event("input", { bubbles: true }));
-                await sleep(D.XS);
-                reactSet(activeInp, item.habit);
-                await sleep(D.M);
-                log("  Typed into active element: " + item.habit.slice(0,30));
-              } else {
-                // Fallback: use the found input directly
-                socialInp.click(); socialInp.focus(); await sleep(D.S);
-                reactSet(socialInp, item.habit); await sleep(D.M);
-                log("  Typed via fallback: " + item.habit.slice(0,30));
-              }
-
-              // Press Tab to confirm text and enable Save (confirmed working by user)
-              document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
-              document.activeElement.dispatchEvent(new KeyboardEvent("keyup",   { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
+              // Type the habit
+              reactSet(socialInp, item.habit);
               await sleep(D.M);
-              log("  Social confirmed via Tab");
+              log("  Social typed: " + item.habit.slice(0,30));
+
+              // Confirm: Tab then also try coordinate click as backup
+              socialInp.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
+              socialInp.dispatchEvent(new KeyboardEvent("keyup",   { bubbles: true, key: "Tab", keyCode: 9, which: 9 }));
+              await sleep(D.S);
+              // Also click at Save X, Input Y to ensure React registers the value
+              const socialSaveRect2 = document.querySelector('[data-cy="medicalItems-save"]')?.getBoundingClientRect();
+              const socialInpRect2 = socialInp.getBoundingClientRect();
+              if (socialSaveRect2 && socialInpRect2 && socialInpRect2.y > 0) {
+                const cx2 = socialSaveRect2.x + socialSaveRect2.width / 2;
+                const cy2 = socialInpRect2.y + socialInpRect2.height / 2;
+                clickAt(cx2, cy2);
+                await sleep(D.S);
+              }
+              log("  Social confirmed via Tab+click");
 
               // STEP 3: Fill exposure details if provided
               if (item.detail) {
@@ -1052,121 +1210,114 @@ async function startFill() {
         // ── ACTIVE MEDICATIONS ──
         // Panel has: Medication (search input with magnifier), Route (dropdown),
         //            Dosage (text + unit dropdown), Frequency (dropdown), Instructions (textarea)
+        if (await checkAbort()) { log("Fill stopped by user"); return; }
         const meds = d.active_medications || [];
         if (meds.length) {
           progress("active_medications","opening...","running","Opening Active Medications...");
+          // Verify we're still on KARDEX before opening
+          if (!document.querySelector('[data-cy="medicalSummary-ActiveMedication"]')) {
+            log("  Medications: KARDEX page not found, aborting");
+            progress("active_medications","error","error","KARDEX page not visible");
+            return;
+          }
           await openSection(CYMAP.active_medications);
 
           for (let i = 0; i < meds.length; i++) {
             const item = meds[i]; const isLast = i === meds.length - 1;
             progress("active_medications",(i+1)+"/"+meds.length,"running","  -> "+item.name);
             try {
-              // Wait for medication panel to open fully
-              // The med field is: VIS, class="form-control", NO data-cy, NO placeholder
-              // Index 6 confirmed by visual highlight test
-              await sleep(D.L); // longer wait for panel to fully render
+              // Find medication name input (form-control, no data-cy, no placeholder)
               let medInp = null;
-              // Poll until we find the right input
-              for (let pw = 0; pw < 10; pw++) {
-                const allInputs = document.querySelectorAll("input");
-                for (const inp of allInputs) {
-                  if (inp.offsetParent === null) continue;
+              for (let pw = 0; pw < 15; pw++) {
+                for (const inp of document.querySelectorAll("input")) {
+                  if (!inp.offsetParent) continue;
                   if (inp.getAttribute("data-cy")) continue;
-                  if (inp.classList.contains("fullWidth")) continue;
-                  if (inp.classList.contains("k-input")) continue;
-                  if (inp.classList.contains("Checkbox_sm__LhvyJ")) continue;
+                  if (inp.placeholder) continue;
                   if (inp.type === "checkbox") continue;
-                  if (inp.placeholder) continue; // skip any with placeholder
-                  if (inp.className === "form-control") {
-                    medInp = inp;
-                    log("  Med input found at poll " + pw + ": class=" + inp.className);
-                    break;
-                  }
+                  if (inp.className === "form-control") { medInp = inp; break; }
                 }
-                if (medInp) break;
+                if (medInp) { log("  Med input found at poll " + pw); break; }
                 await sleep(300);
               }
-              if (!medInp) log("  Med: could not find form-control input");
-              if (medInp) {
-                medInp.click();
-                medInp.focus();
-                await sleep(D.S);
-                // Type medication name
-                reactSet(medInp, item.name);
-                await sleep(D.M);
+              if (!medInp) { log("  Medications: no input found"); continue; }
 
-                // Click at: right edge of page at same Y as input (avoids hitting input or save)
-                const medRect = medInp.getBoundingClientRect();
-                // Use fixed X=1200 (far right, confirmed blank area) and input's Y
-                const cx = 1200;
-                const cy = medRect.y + medRect.height / 2;
-                const hitEl = clickAt(cx, cy);
-                await sleep(D.M);
-                log("  Med confirmed at " + Math.round(cx) + "," + Math.round(cy) + " hit: " + hitEl);
+              // Clear field first (may have previous value after Save[+] reset)
+              medInp.click(); medInp.focus(); await sleep(D.S);
+              medInp.value = '';
+              medInp.dispatchEvent(new Event("input", { bubbles: true }));
+              await sleep(D.XS);
 
-                // Fill Instructions textarea with dosage/frequency/route details
-                const medDetails = [
-                  item.dosage ? "Dosage: " + item.dosage : null,
-                  item.frequency ? "Fréquence: " + item.frequency : null,
-                  item.route ? "Route: " + item.route : null,
-                  item.instructions || null
-                ].filter(Boolean).join(" | ");
-                if (medDetails) {
-                  const instrTA = document.querySelector("textarea");
-                  if (instrTA && instrTA.offsetParent !== null) {
-                    instrTA.click(); instrTA.focus();
-                    reactSet(instrTA, medDetails);
-                    await sleep(D.XS);
-                    log("  Med details: " + medDetails.slice(0, 50));
-                  }
-                }
-              } else {
-                const focused = document.activeElement;
-                if (focused && focused.tagName === "INPUT") {
-                  reactSet(focused, item.name);
-                  await sleep(D.M);
-                  const banner3b = document.querySelector('.row.patient-banner');
-                  if (banner3b) { banner3b.click(); await sleep(D.S); }
-                  log("  Med name via activeElement: " + item.name);
-                } else log("  Medications: no input found");
-              }
+              // Click p-body first to establish focus on the page
+              const pBody = document.querySelector('div.p-body');
+              if (pBody) { pBody.click(); await sleep(D.S); }
 
-              // Dosage — scope to BaseMedicalItemsView container, find form-control without data-cy
-              if (item.dosage) {
-                const num = item.dosage.replace(/[^0-9.]/g, "");
-                if (num) {
-                  const medCont = document.querySelector('[class*="BaseMedicalItemsView_container"]') || document.body;
-                  const fcInputs = medCont.querySelectorAll("input.form-control");
-                  for (const inp of fcInputs) {
-                    if (inp.offsetParent === null || inp.readOnly) continue;
-                    if (inp.getAttribute("placeholder") === "yyyy-mm-dd") continue;
-                    if (inp.getAttribute("data-cy")) continue;
-                    inp.focus(); reactSet(inp, num); await sleep(D.XS);
-                    log("  Dosage entered: " + num);
-                    break;
-                  }
+              // Type medication name
+              medInp.click(); medInp.focus(); await sleep(D.XS);
+              reactSet(medInp, item.name); await sleep(D.M);
+
+              // Select Route dropdown
+              const allSelects = Array.from(document.querySelectorAll("select")).filter(s => s.offsetParent !== null);
+              if (allSelects.length > 0) {
+                const routeSel = allSelects[0];
+                const oralOpt = Array.from(routeSel.options).find(o => o.text.includes("Oral (Swallow)") || o.text.includes("Oral"));
+                if (oralOpt) {
+                  routeSel.value = oralOpt.value;
+                  routeSel.dispatchEvent(new Event("change", { bubbles: true }));
+                  routeSel.dispatchEvent(new Event("input",  { bubbles: true }));
+                  await sleep(D.S);
+                  log("  Route set: " + oralOpt.text.slice(0, 30));
                 }
               }
 
-              // Instructions — first textarea inside container
+              // Fill Instructions
               if (item.instructions) {
-                const medCont2 = document.querySelector('[class*="BaseMedicalItemsView_container"]') || document.body;
-                const allTas = medCont2.querySelectorAll("textarea");
-                for (const ta of allTas) {
-                  if (ta.offsetParent !== null && !ta.readOnly) {
-                    ta.focus(); reactSet(ta, item.instructions); await sleep(D.XS);
-                    log("  Instructions entered");
-                    break;
-                  }
+                const instrTA = document.querySelector('[data-cy="patientMedicationView-instruction"]');
+                if (instrTA && instrTA.offsetParent !== null) {
+                  instrTA.click(); instrTA.focus();
+                  reactSet(instrTA, item.instructions);
+                  await sleep(D.XS);
+                  log("  Instructions: " + item.instructions.slice(0, 60));
                 }
               }
-              await clickSave(!isLast);
-              if (!isLast) {
-                await sleep(D.M); // wait for panel to reset after Save[+]
-                await openSection(CYMAP.active_medications);
-                await sleep(D.M); // wait for new panel to render
+
+              // Click p-body again to confirm and enable Save
+              if (pBody) { pBody.click(); await sleep(D.S); }
+              else { medInp.focus(); medInp.blur(); await sleep(D.S); }
+              const saveDisabled = document.querySelector('[data-cy="medicalItems-save"]')?.disabled;
+              log("  Med name: " + item.name + " | Save disabled: " + saveDisabled);
+
+              if (saveDisabled) {
+                // Last resort: click name field again then p-body
+                log("  Save still disabled — retrying");
+                medInp.click(); medInp.focus(); await sleep(D.S);
+                if (pBody) { pBody.click(); await sleep(D.S); }
+                log("  After retry: Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
               }
-            } catch(err) { progress("active_medications","error","error","  Error: "+err.message); await cancelPanel(); }
+
+
+              log("  Pre-save: Save disabled: " + document.querySelector('[data-cy="medicalItems-save"]')?.disabled);
+              // Always use regular Save — we reopen manually for each entry
+              await clickSave(false);
+              await sleep(D.M);
+              // Reopen for next entry
+              if (!isLast) {
+                await openSection(CYMAP.active_medications);
+                await sleep(D.S);
+              }
+            } catch(err) {
+              progress("active_medications","error","error","  Error: "+err.message);
+              const cancelBtn = document.querySelector('[data-cy="medicalItems-cancel"]');
+              if (cancelBtn && cancelBtn.offsetParent !== null) {
+                cancelBtn.click();
+                await sleep(D.M);
+                // Wait for KARDEX main view to reappear before trying next entry
+                for (let w = 0; w < 20; w++) {
+                  if (document.querySelector('[data-cy="medicalSummary-ActiveMedication"]')) break;
+                  await sleep(300);
+                }
+                await sleep(D.S);
+              }
+            }
           }
           progress("active_medications","done","done","Done: active_medications");
         }
@@ -1181,6 +1332,10 @@ async function startFill() {
   } catch (err) {
     appendLog("Error: " + err.message);
     console.error(err);
+  } finally {
+    document.getElementById("btnStop").style.display = "none";
+    fillAborted = false;
+    await chrome.storage.local.set({ fillAborted: false });
   }
 }
 
