@@ -10,7 +10,18 @@
     "https://*.medfarsolutions.com/*"
   ],
   "action": {
-    "default_title": "Open KARDEX Autofill"
+    "default_title": "Open KARDEX Autofill",
+    "default_icon": {
+      "16": "coralicon16.png",
+      "32": "coralicon32.png",
+      "48": "coralicon48.png"
+    }
+  },
+  "icons": {
+    "16": "coralicon16.png",
+    "32": "coralicon32.png",
+    "48": "coralicon48.png",
+    "128": "coralicon128.png"
   },
   "side_panel": {
     "default_path": "sidepanel.html"
